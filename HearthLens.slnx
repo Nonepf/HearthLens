@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HearthLens.App/HearthLens.App.csproj" />
+  </Folder>
+</Solution>

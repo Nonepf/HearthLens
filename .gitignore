@@ -1,0 +1,9 @@
+.tools/
+.nuget/
+dotnet-install.ps1
+bin/
+obj/
+*.user
+*.suo
+appsettings.local.json
+*.secrets.json
