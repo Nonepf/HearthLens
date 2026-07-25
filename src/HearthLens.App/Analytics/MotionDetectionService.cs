@@ -200,6 +200,16 @@ public sealed class MotionDetectionService : IAsyncDisposable
                 : 0;
 
             var isMotion = consecutiveMotionFrames >= options.ConsecutiveFrames;
+            byte[]? snapshotJpeg = null;
+            if (isMotion && !lastReportedMotion)
+            {
+                Cv2.ImEncode(
+                    ".jpg",
+                    resized,
+                    out snapshotJpeg,
+                    [(int)ImwriteFlags.JpegQuality, 88]);
+            }
+
             if (isMotion || lastReportedMotion != isMotion)
             {
                 ResultAvailable?.Invoke(
@@ -207,7 +217,8 @@ public sealed class MotionDetectionService : IAsyncDisposable
                     new MotionDetectionResult(
                         isMotion,
                         changedAreaRatio,
-                        DateTimeOffset.Now));
+                        DateTimeOffset.Now,
+                        snapshotJpeg));
             }
 
             lastReportedMotion = isMotion;

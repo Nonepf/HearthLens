@@ -5,6 +5,7 @@
         Title="HearthLens" Height="760" Width="1180"
         MinHeight="600" MinWidth="900"
         Background="#101317"
+        Loaded="Window_Loaded"
         Closing="Window_Closing">
     <Window.Resources>
         <Style TargetType="TextBox">
@@ -143,18 +144,85 @@
             </Grid>
         </Border>
 
-        <Border Grid.Row="3" Background="Black" CornerRadius="8" ClipToBounds="True">
-            <Grid>
-                <vlc:VideoView x:Name="VideoView"/>
-                <Border x:Name="EmptyState" Background="#C9101317">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock Text="尚未连接" FontSize="24" HorizontalAlignment="Center"/>
-                        <TextBlock Margin="0,8,0,0" Foreground="#84909C"
-                                   Text="输入摄像头密码，然后点击连接"/>
-                    </StackPanel>
-                </Border>
-            </Grid>
-        </Border>
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="310"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="Black" CornerRadius="8" ClipToBounds="True">
+                <Grid>
+                    <vlc:VideoView x:Name="VideoView"/>
+                    <Border x:Name="EmptyState" Background="#C9101317">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <TextBlock Text="尚未连接" FontSize="24" HorizontalAlignment="Center"/>
+                            <TextBlock Margin="0,8,0,0" Foreground="#84909C"
+                                       Text="输入摄像头密码，然后点击连接"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <Border Grid.Column="1" Margin="14,0,0,0" Padding="14"
+                    Background="#181D23" CornerRadius="8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock Text="最近运动事件" FontSize="16" FontWeight="SemiBold"/>
+                        <Button DockPanel.Dock="Right"
+                                Height="28" MinWidth="72" Margin="8,0,0,0" Padding="10,2"
+                                Content="打开目录"
+                                Background="#3A424C"
+                                Click="OpenEventsDirectoryButton_Click"/>
+                        <TextBlock x:Name="EventCountText" DockPanel.Dock="Right"
+                                   VerticalAlignment="Center"
+                                   Text="0 条" Foreground="#84909C"/>
+                    </DockPanel>
+                    <ListBox x:Name="MotionEventsList"
+                             Grid.Row="1"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             MouseDoubleClick="MotionEventsList_MouseDoubleClick"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="0,0,0,8" Padding="10"
+                                        Background="#242A31" CornerRadius="6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="84"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="76" Height="50"
+                                                HorizontalAlignment="Left"
+                                                Background="#101317"
+                                                CornerRadius="4"
+                                                ClipToBounds="True">
+                                            <Image Source="{Binding SnapshotPath}"
+                                                   Stretch="UniformToFill"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding CameraName}" FontWeight="SemiBold"/>
+                                            <TextBlock Margin="0,4,0,0"
+                                                       Text="{Binding LocalTimeText}"
+                                                       Foreground="#94A0AD"/>
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2"
+                                                   VerticalAlignment="Center"
+                                                   Text="{Binding ChangedAreaText}"
+                                                   Foreground="#F5A623"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+        </Grid>
 
         <DockPanel Grid.Row="4" Margin="0,14,0,0">
             <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="#66717D" Margin="0,0,9,0"/>

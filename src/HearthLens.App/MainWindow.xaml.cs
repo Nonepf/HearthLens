@@ -1,8 +1,12 @@
 using System.ComponentModel;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using HearthLens.App.Analytics;
+using HearthLens.App.Events;
 using LibVLCSharp.Shared;
 using VlcMediaPlayer = LibVLCSharp.Shared.MediaPlayer;
 
@@ -13,6 +17,10 @@ public partial class MainWindow : Window
     private readonly LibVLC _libVlc;
     private readonly VlcMediaPlayer _mediaPlayer;
     private readonly MotionDetectionService _motionDetection = new();
+    private readonly MotionEventStore _motionEventStore = new();
+    private readonly ObservableCollection<MotionEventRecord> _motionEvents = [];
+    private string _activeAnalysisCameraName = string.Empty;
+    private string _activeAnalysisCameraPath = string.Empty;
     private bool _isClosing;
 
     public MainWindow()
@@ -28,7 +36,27 @@ public partial class MainWindow : Window
         _mediaPlayer.EncounteredError += (_, _) => SetStatus("连接失败，请检查密码或码流地址", "#F05252", true);
         _motionDetection.ResultAvailable += MotionDetection_ResultAvailable;
         _motionDetection.StatusChanged += MotionDetection_StatusChanged;
+        MotionEventsList.ItemsSource = _motionEvents;
         VideoView.MediaPlayer = _mediaPlayer;
+    }
+
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await _motionEventStore.InitializeAsync();
+            var recentEvents = await _motionEventStore.GetRecentAsync();
+            foreach (var motionEvent in recentEvents)
+            {
+                _motionEvents.Add(motionEvent);
+            }
+
+            UpdateEventCount();
+        }
+        catch
+        {
+            SetMotionStatus("事件数据库初始化失败", "#F05252");
+        }
     }
 
     private void ConnectButton_Click(object sender, RoutedEventArgs e)
@@ -146,7 +174,11 @@ public partial class MainWindow : Window
         await _motionDetection.StopAsync();
 
         // Analyze the camera currently selected for live viewing.
-        var streamUri = BuildStreamUri(SelectedStreamPath());
+        _activeAnalysisCameraPath = SelectedStreamPath();
+        _activeAnalysisCameraName =
+            (StreamComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString()
+            ?? _activeAnalysisCameraPath;
+        var streamUri = BuildStreamUri(_activeAnalysisCameraPath);
         var options = new MotionDetectionOptions(
             MinimumAreaRatio: MinimumAreaSlider.Value / 100d,
             AnalysisFramesPerSecond: (int)AnalysisFpsSlider.Value);
@@ -154,13 +186,76 @@ public partial class MainWindow : Window
         await _motionDetection.StartAsync(streamUri, options);
     }
 
-    private void MotionDetection_ResultAvailable(object? sender, MotionDetectionResult result)
+    private async void MotionDetection_ResultAvailable(object? sender, MotionDetectionResult result)
     {
         SetMotionStatus(
             result.IsMotionDetected
                 ? $"检测到运动 · {result.ChangedAreaRatio:P1}"
                 : "画面稳定",
             result.IsMotionDetected ? "#F05252" : "#38C172");
+
+        if (result.SnapshotJpeg is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var motionEvent = await _motionEventStore.SaveAsync(
+                _activeAnalysisCameraName,
+                _activeAnalysisCameraPath,
+                result);
+
+            await Dispatcher.InvokeAsync(() =>
+            {
+                _motionEvents.Insert(0, motionEvent);
+                while (_motionEvents.Count > 50)
+                {
+                    _motionEvents.RemoveAt(_motionEvents.Count - 1);
+                }
+
+                UpdateEventCount();
+            });
+        }
+        catch
+        {
+            SetMotionStatus("检测到运动，但事件保存失败", "#F05252");
+        }
+    }
+
+    private void UpdateEventCount()
+    {
+        EventCountText.Text = $"{_motionEvents.Count} 条";
+    }
+
+    private void MotionEventsList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (MotionEventsList.SelectedItem is not MotionEventRecord motionEvent)
+        {
+            return;
+        }
+
+        OpenWithSystemShell(motionEvent.SnapshotPath);
+    }
+
+    private void OpenEventsDirectoryButton_Click(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(_motionEventStore.EventsDirectory);
+        OpenWithSystemShell(_motionEventStore.EventsDirectory);
+    }
+
+    private static void OpenWithSystemShell(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path))
+        {
+            return;
+        }
+
+        Process.Start(
+            new ProcessStartInfo(path)
+            {
+                UseShellExecute = true
+            });
     }
 
     private void MotionDetection_StatusChanged(object? sender, string status)
