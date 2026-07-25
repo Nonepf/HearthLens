@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using HearthLens.App.Streaming;
 using OpenCvSharp;
 
 namespace HearthLens.App.Analytics;
@@ -5,13 +7,19 @@ namespace HearthLens.App.Analytics;
 public sealed class MotionDetectionService : IAsyncDisposable
 {
     private const int MaximumConsecutiveReadFailures = 5;
+    private const int ReconnectSuppressionFrames = 3;
     private static readonly TimeSpan FailedReadDelay = TimeSpan.FromMilliseconds(200);
-    private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan MaximumReconnectDelay = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan PreviewInterval = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan FaceAnalysisInterval = TimeSpan.FromSeconds(1);
 
     private readonly object _sync = new();
+    private volatile bool _motionDetectionEnabled;
     private CancellationTokenSource? _cancellation;
     private Task? _worker;
 
+    public event EventHandler<PreviewFrame>? PreviewFrameAvailable;
+    public event EventHandler<FaceAnalysisFrame>? FaceAnalysisFrameAvailable;
     public event EventHandler<MotionDetectionResult>? ResultAvailable;
     public event EventHandler<MotionClipCompleted>? ClipCompleted;
     public event EventHandler<string>? StatusChanged;
@@ -25,6 +33,11 @@ public sealed class MotionDetectionService : IAsyncDisposable
                 return _worker is { IsCompleted: false };
             }
         }
+    }
+
+    public void SetMotionDetectionEnabled(bool enabled)
+    {
+        _motionDetectionEnabled = enabled;
     }
 
     public Task StartAsync(Uri streamUri, MotionDetectionOptions options)
@@ -83,54 +96,10 @@ public sealed class MotionDetectionService : IAsyncDisposable
         MotionDetectionOptions options,
         CancellationToken cancellationToken)
     {
-        // OpenCV documents this environment variable as the way to pass
-        // per-process FFmpeg capture options. HearthLens only creates RTSP
-        // analysis captures through OpenCV, so forcing TCP here is scoped.
         Environment.SetEnvironmentVariable(
             "OPENCV_FFMPEG_CAPTURE_OPTIONS",
             "rtsp_transport;tcp");
 
-        var isFirstConnection = true;
-
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            StatusChanged?.Invoke(
-                this,
-                isFirstConnection
-                    ? "正在连接分析画面…"
-                    : "正在重新连接分析画面…");
-
-            using var capture = new VideoCapture();
-            if (!capture.Open(streamUri.ToString(), VideoCaptureAPIs.FFMPEG))
-            {
-                StatusChanged?.Invoke(this, "分析连接失败，稍后重试");
-                isFirstConnection = false;
-                await Task.Delay(ReconnectDelay, cancellationToken).ConfigureAwait(false);
-                continue;
-            }
-
-            capture.Set(VideoCaptureProperties.BufferSize, 1);
-            isFirstConnection = false;
-
-            var shouldReconnect = await AnalyzeConnectionAsync(
-                capture,
-                options,
-                cancellationToken).ConfigureAwait(false);
-
-            if (!shouldReconnect)
-            {
-                return;
-            }
-
-            await Task.Delay(ReconnectDelay, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private async Task<bool> AnalyzeConnectionAsync(
-        VideoCapture capture,
-        MotionDetectionOptions options,
-        CancellationToken cancellationToken)
-    {
         using var subtractor = BackgroundSubtractorMOG2.Create(
             history: 250,
             varThreshold: 24,
@@ -139,116 +108,205 @@ public sealed class MotionDetectionService : IAsyncDisposable
         using var resized = new Mat();
         using var foreground = new Mat();
         using var cleaned = new Mat();
+        using var faceFrame = new Mat();
         using var kernel = Cv2.GetStructuringElement(
             MorphShapes.Rect,
             new OpenCvSharp.Size(3, 3));
         using var clipWriter = new MotionClipWriter(options);
 
-        var frameDelay = TimeSpan.FromMilliseconds(
-            1_000d / Math.Max(1, options.AnalysisFramesPerSecond));
-        var analyzedFrames = 0;
+        var warmupFramesRemaining = options.WarmupFrames;
+        var reconnectSuppressionRemaining = 0;
         var consecutiveMotionFrames = 0;
-        var consecutiveReadFailures = 0;
         var lastReportedMotion = false;
-
-        StatusChanged?.Invoke(this, "运动检测预热中…");
+        var nextPreviewAt = DateTimeOffset.MinValue;
+        var nextMotionAnalysisAt = DateTimeOffset.MinValue;
+        var nextFaceAnalysisAt = DateTimeOffset.MinValue;
+        var reconnectDelay = TimeSpan.FromSeconds(1);
+        var isFirstConnection = true;
 
         while (!cancellationToken.IsCancellationRequested)
         {
-            var startedAt = DateTime.UtcNow;
+            StatusChanged?.Invoke(
+                this,
+                isFirstConnection
+                    ? "正在连接摄像头…"
+                    : $"正在重连摄像头（{reconnectDelay.TotalSeconds:0} 秒）…");
 
-            if (!capture.Read(frame) || frame.Empty())
+            using var capture = new VideoCapture();
+            if (!capture.Open(streamUri.ToString(), VideoCaptureAPIs.FFMPEG))
             {
-                consecutiveReadFailures++;
+                await Task.Delay(reconnectDelay, cancellationToken).ConfigureAwait(false);
+                reconnectDelay = NextReconnectDelay(reconnectDelay);
+                isFirstConnection = false;
+                continue;
+            }
 
-                if (consecutiveReadFailures >= MaximumConsecutiveReadFailures)
+            capture.Set(VideoCaptureProperties.BufferSize, 1);
+            var consecutiveReadFailures = 0;
+            var receivedFrame = false;
+
+            StatusChanged?.Invoke(
+                this,
+                warmupFramesRemaining > 0
+                    ? "运动检测预热中…"
+                    : "摄像头已重新连接");
+
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                if (!capture.Read(frame) || frame.Empty())
                 {
-                    StatusChanged?.Invoke(this, "分析连接中断，正在恢复…");
-                    return true;
+                    consecutiveReadFailures++;
+                    if (consecutiveReadFailures >= MaximumConsecutiveReadFailures)
+                    {
+                        StatusChanged?.Invoke(this, "摄像头连接中断，准备重连…");
+                        break;
+                    }
+
+                    await Task.Delay(FailedReadDelay, cancellationToken).ConfigureAwait(false);
+                    continue;
                 }
 
-                await Task.Delay(FailedReadDelay, cancellationToken).ConfigureAwait(false);
-                continue;
-            }
+                if (!receivedFrame)
+                {
+                    receivedFrame = true;
+                    reconnectDelay = TimeSpan.FromSeconds(1);
+                    if (!isFirstConnection)
+                    {
+                        reconnectSuppressionRemaining = ReconnectSuppressionFrames;
+                    }
+                }
 
-            if (consecutiveReadFailures > 0)
-            {
-                // A few dropped frames are normal on a home network. Recover
-                // silently instead of flashing a warning in the UI.
+                isFirstConnection = false;
                 consecutiveReadFailures = 0;
+                var timestamp = DateTimeOffset.Now;
+
+                if (timestamp >= nextPreviewAt)
+                {
+                    PreviewFrameAvailable?.Invoke(this, CopyPreviewFrame(frame));
+                    nextPreviewAt = timestamp.Add(PreviewInterval);
+                }
+
+                if (timestamp >= nextFaceAnalysisAt)
+                {
+                    ResizeForAnalysis(frame, faceFrame, options.AnalysisWidth);
+                    Cv2.ImEncode(
+                        ".jpg",
+                        faceFrame,
+                        out var faceJpeg,
+                        [(int)ImwriteFlags.JpegQuality, 85]);
+                    FaceAnalysisFrameAvailable?.Invoke(
+                        this,
+                        new FaceAnalysisFrame(timestamp, faceJpeg));
+                    nextFaceAnalysisAt = timestamp.Add(FaceAnalysisInterval);
+                }
+
+                if (timestamp < nextMotionAnalysisAt)
+                {
+                    continue;
+                }
+
+                nextMotionAnalysisAt = timestamp.AddMilliseconds(
+                    1_000d / Math.Max(1, options.AnalysisFramesPerSecond));
+                ResizeForAnalysis(frame, resized, options.AnalysisWidth);
+                subtractor.Apply(resized, foreground);
+                Cv2.Threshold(foreground, cleaned, 200, 255, ThresholdTypes.Binary);
+                Cv2.MorphologyEx(cleaned, cleaned, MorphTypes.Open, kernel);
+                Cv2.Dilate(cleaned, cleaned, kernel, iterations: 2);
+
+                if (warmupFramesRemaining > 0)
+                {
+                    warmupFramesRemaining--;
+                    if (warmupFramesRemaining == 0)
+                    {
+                        StatusChanged?.Invoke(this, "运动检测运行中");
+                    }
+
+                    continue;
+                }
+
+                if (reconnectSuppressionRemaining > 0)
+                {
+                    reconnectSuppressionRemaining--;
+                    continue;
+                }
+
+                if (!_motionDetectionEnabled)
+                {
+                    consecutiveMotionFrames = 0;
+                    lastReportedMotion = false;
+                    continue;
+                }
+
+                var changedPixels = Cv2.CountNonZero(cleaned);
+                var framePixels = Math.Max(1, cleaned.Rows * cleaned.Cols);
+                var changedAreaRatio = changedPixels / (double)framePixels;
+                var isCandidate = changedAreaRatio >= options.MinimumAreaRatio;
+
+                consecutiveMotionFrames = isCandidate
+                    ? consecutiveMotionFrames + 1
+                    : 0;
+
+                var isMotion = consecutiveMotionFrames >= options.ConsecutiveFrames;
+                Guid? eventKey = null;
+                byte[]? snapshotJpeg = null;
+                if (isMotion && !lastReportedMotion && !clipWriter.IsRecording)
+                {
+                    eventKey = Guid.NewGuid();
+                    Cv2.ImEncode(
+                        ".jpg",
+                        resized,
+                        out snapshotJpeg,
+                        [(int)ImwriteFlags.JpegQuality, 88]);
+                }
+
+                if (isMotion || lastReportedMotion != isMotion)
+                {
+                    ResultAvailable?.Invoke(
+                        this,
+                        new MotionDetectionResult(
+                            isMotion,
+                            changedAreaRatio,
+                            timestamp,
+                            eventKey,
+                            snapshotJpeg));
+                }
+
+                if (eventKey is { } startedEventKey)
+                {
+                    clipWriter.Start(startedEventKey, timestamp, resized);
+                }
+
+                var completedClip = clipWriter.Write(resized, timestamp);
+                if (completedClip is not null)
+                {
+                    ClipCompleted?.Invoke(this, completedClip);
+                }
+
+                lastReportedMotion = isMotion;
             }
 
-            ResizeForAnalysis(frame, resized, options.AnalysisWidth);
-            subtractor.Apply(resized, foreground);
-
-            // MOG2 represents shadows as 127 and foreground as 255.
-            Cv2.Threshold(foreground, cleaned, 200, 255, ThresholdTypes.Binary);
-            Cv2.MorphologyEx(cleaned, cleaned, MorphTypes.Open, kernel);
-            Cv2.Dilate(cleaned, cleaned, kernel, iterations: 2);
-
-            analyzedFrames++;
-            if (analyzedFrames <= options.WarmupFrames)
+            if (cancellationToken.IsCancellationRequested)
             {
-                continue;
+                break;
             }
 
-            var changedPixels = Cv2.CountNonZero(cleaned);
-            var framePixels = Math.Max(1, cleaned.Rows * cleaned.Cols);
-            var changedAreaRatio = changedPixels / (double)framePixels;
-            var isCandidate = changedAreaRatio >= options.MinimumAreaRatio;
-
-            consecutiveMotionFrames = isCandidate
-                ? consecutiveMotionFrames + 1
-                : 0;
-
-            var isMotion = consecutiveMotionFrames >= options.ConsecutiveFrames;
-            Guid? eventKey = null;
-            byte[]? snapshotJpeg = null;
-            if (isMotion && !lastReportedMotion && !clipWriter.IsRecording)
-            {
-                eventKey = Guid.NewGuid();
-                Cv2.ImEncode(
-                    ".jpg",
-                    resized,
-                    out snapshotJpeg,
-                    [(int)ImwriteFlags.JpegQuality, 88]);
-            }
-
-            if (isMotion || lastReportedMotion != isMotion)
-            {
-                ResultAvailable?.Invoke(
-                    this,
-                    new MotionDetectionResult(
-                        isMotion,
-                        changedAreaRatio,
-                        DateTimeOffset.Now,
-                        eventKey,
-                        snapshotJpeg));
-            }
-
-            var timestamp = DateTimeOffset.Now;
-            if (eventKey is { } startedEventKey)
-            {
-                clipWriter.Start(startedEventKey, timestamp, resized);
-            }
-
-            var completedClip = clipWriter.Write(resized, timestamp);
-            if (completedClip is not null)
-            {
-                ClipCompleted?.Invoke(this, completedClip);
-            }
-
-            lastReportedMotion = isMotion;
-
-            var elapsed = DateTime.UtcNow - startedAt;
-            var remaining = frameDelay - elapsed;
-            if (remaining > TimeSpan.Zero)
-            {
-                await Task.Delay(remaining, cancellationToken).ConfigureAwait(false);
-            }
+            await Task.Delay(reconnectDelay, cancellationToken).ConfigureAwait(false);
+            reconnectDelay = NextReconnectDelay(reconnectDelay);
         }
+    }
 
-        return false;
+    private static PreviewFrame CopyPreviewFrame(Mat frame)
+    {
+        var stride = checked((int)frame.Step());
+        var pixels = new byte[checked(stride * frame.Rows)];
+        Marshal.Copy(frame.Data, pixels, 0, pixels.Length);
+        return new PreviewFrame(frame.Width, frame.Height, stride, pixels);
+    }
+
+    private static TimeSpan NextReconnectDelay(TimeSpan current)
+    {
+        return TimeSpan.FromSeconds(
+            Math.Min(MaximumReconnectDelay.TotalSeconds, current.TotalSeconds * 2));
     }
 
     private static void ResizeForAnalysis(Mat source, Mat destination, int targetWidth)

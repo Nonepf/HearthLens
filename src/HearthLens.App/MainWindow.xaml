@@ -1,7 +1,6 @@
 <Window x:Class="HearthLens.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:vlc="clr-namespace:LibVLCSharp.WPF;assembly=LibVLCSharp.WPF"
         Title="HearthLens" Height="760" Width="1180"
         MinHeight="600" MinWidth="900"
         Background="#101317"
@@ -139,6 +138,11 @@
                         <TextBlock x:Name="MotionStatusText"
                                    VerticalAlignment="Center"
                                    Text="检测未启用"/>
+                        <TextBlock x:Name="LiveFaceStatusText"
+                                   Margin="12,0,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="#94A0AD"
+                                   Text="人脸扫描等待中"/>
                     </StackPanel>
                 </Border>
             </Grid>
@@ -151,8 +155,9 @@
             </Grid.ColumnDefinitions>
 
             <Border Grid.Column="0" Background="Black" CornerRadius="8" ClipToBounds="True">
-                <Grid>
-                    <vlc:VideoView x:Name="VideoView"/>
+                <Grid x:Name="PreviewHost" SizeChanged="PreviewHost_SizeChanged">
+                    <Image x:Name="PreviewImage" Stretch="Uniform"/>
+                    <Canvas x:Name="FaceOverlay" IsHitTestVisible="False"/>
                     <Border x:Name="EmptyState" Background="#C9101317">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                             <TextBlock Text="尚未连接" FontSize="24" HorizontalAlignment="Center"/>
@@ -213,6 +218,12 @@
                                                     <TextBlock Text="{Binding MediaTypeText}"
                                                                FontSize="10"
                                                                Foreground="#B8C2CC"/>
+                                                </Border>
+                                                <Border Margin="5,0,0,0" Padding="5,1"
+                                                        Background="#243E34" CornerRadius="3">
+                                                    <TextBlock Text="{Binding FaceCountText}"
+                                                               FontSize="10"
+                                                               Foreground="#8FE3B2"/>
                                                 </Border>
                                             </StackPanel>
                                             <TextBlock Margin="0,4,0,0"

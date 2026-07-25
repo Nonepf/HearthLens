@@ -40,6 +40,7 @@ public sealed class MotionEventStore
                 CameraPath TEXT NOT NULL,
                 OccurredAtUtc TEXT NOT NULL,
                 ChangedAreaRatio REAL NOT NULL,
+                FaceCount INTEGER NOT NULL DEFAULT 0,
                 SnapshotPath TEXT NOT NULL,
                 ClipPath TEXT NULL
             );
@@ -50,12 +51,14 @@ public sealed class MotionEventStore
         await command.ExecuteNonQueryAsync();
         await EnsureColumnAsync(connection, "EventKey", "TEXT NOT NULL DEFAULT ''");
         await EnsureColumnAsync(connection, "ClipPath", "TEXT NULL");
+        await EnsureColumnAsync(connection, "FaceCount", "INTEGER NOT NULL DEFAULT 0");
     }
 
     public async Task<MotionEventRecord> SaveAsync(
         string cameraName,
         string cameraPath,
-        MotionDetectionResult result)
+        MotionDetectionResult result,
+        int faceCount)
     {
         ArgumentNullException.ThrowIfNull(result.SnapshotJpeg);
         if (result.EventKey is null)
@@ -91,6 +94,7 @@ public sealed class MotionEventStore
                     CameraPath,
                     OccurredAtUtc,
                     ChangedAreaRatio,
+                    FaceCount,
                     SnapshotPath)
                 VALUES (
                     $eventKey,
@@ -98,6 +102,7 @@ public sealed class MotionEventStore
                     $cameraPath,
                     $occurredAtUtc,
                     $changedAreaRatio,
+                    $faceCount,
                     $snapshotPath);
                 SELECT last_insert_rowid();
                 """;
@@ -108,6 +113,7 @@ public sealed class MotionEventStore
                 "$occurredAtUtc",
                 result.Timestamp.UtcDateTime.ToString("O"));
             command.Parameters.AddWithValue("$changedAreaRatio", result.ChangedAreaRatio);
+            command.Parameters.AddWithValue("$faceCount", faceCount);
             command.Parameters.AddWithValue("$snapshotPath", snapshotPath);
 
             var id = (long)(await command.ExecuteScalarAsync() ?? 0L);
@@ -118,6 +124,7 @@ public sealed class MotionEventStore
                 cameraPath,
                 result.Timestamp,
                 result.ChangedAreaRatio,
+                faceCount,
                 snapshotPath,
                 null);
         }
@@ -141,6 +148,7 @@ public sealed class MotionEventStore
                 CameraPath,
                 OccurredAtUtc,
                 ChangedAreaRatio,
+                FaceCount,
                 SnapshotPath,
                 ClipPath
             FROM MotionEvents
@@ -163,8 +171,9 @@ public sealed class MotionEventStore
                     reader.GetString(3),
                     DateTimeOffset.Parse(reader.GetString(4)),
                     reader.GetDouble(5),
-                    reader.GetString(6),
-                    reader.IsDBNull(7) ? null : reader.GetString(7)));
+                    reader.GetInt32(6),
+                    reader.GetString(7),
+                    reader.IsDBNull(8) ? null : reader.GetString(8)));
         }
 
         return records;
