@@ -13,6 +13,7 @@ public sealed class MotionDetectionService : IAsyncDisposable
     private Task? _worker;
 
     public event EventHandler<MotionDetectionResult>? ResultAvailable;
+    public event EventHandler<MotionClipCompleted>? ClipCompleted;
     public event EventHandler<string>? StatusChanged;
 
     public bool IsRunning
@@ -141,6 +142,7 @@ public sealed class MotionDetectionService : IAsyncDisposable
         using var kernel = Cv2.GetStructuringElement(
             MorphShapes.Rect,
             new OpenCvSharp.Size(3, 3));
+        using var clipWriter = new MotionClipWriter(options);
 
         var frameDelay = TimeSpan.FromMilliseconds(
             1_000d / Math.Max(1, options.AnalysisFramesPerSecond));
@@ -200,9 +202,11 @@ public sealed class MotionDetectionService : IAsyncDisposable
                 : 0;
 
             var isMotion = consecutiveMotionFrames >= options.ConsecutiveFrames;
+            Guid? eventKey = null;
             byte[]? snapshotJpeg = null;
-            if (isMotion && !lastReportedMotion)
+            if (isMotion && !lastReportedMotion && !clipWriter.IsRecording)
             {
+                eventKey = Guid.NewGuid();
                 Cv2.ImEncode(
                     ".jpg",
                     resized,
@@ -218,7 +222,20 @@ public sealed class MotionDetectionService : IAsyncDisposable
                         isMotion,
                         changedAreaRatio,
                         DateTimeOffset.Now,
+                        eventKey,
                         snapshotJpeg));
+            }
+
+            var timestamp = DateTimeOffset.Now;
+            if (eventKey is { } startedEventKey)
+            {
+                clipWriter.Start(startedEventKey, timestamp, resized);
+            }
+
+            var completedClip = clipWriter.Write(resized, timestamp);
+            if (completedClip is not null)
+            {
+                ClipCompleted?.Invoke(this, completedClip);
             }
 
             lastReportedMotion = isMotion;

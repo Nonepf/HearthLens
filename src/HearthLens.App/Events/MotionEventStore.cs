@@ -35,17 +35,21 @@ public sealed class MotionEventStore
             """
             CREATE TABLE IF NOT EXISTS MotionEvents (
                 Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                EventKey TEXT NOT NULL DEFAULT '',
                 CameraName TEXT NOT NULL,
                 CameraPath TEXT NOT NULL,
                 OccurredAtUtc TEXT NOT NULL,
                 ChangedAreaRatio REAL NOT NULL,
-                SnapshotPath TEXT NOT NULL
+                SnapshotPath TEXT NOT NULL,
+                ClipPath TEXT NULL
             );
 
             CREATE INDEX IF NOT EXISTS IX_MotionEvents_OccurredAtUtc
                 ON MotionEvents (OccurredAtUtc DESC);
             """;
         await command.ExecuteNonQueryAsync();
+        await EnsureColumnAsync(connection, "EventKey", "TEXT NOT NULL DEFAULT ''");
+        await EnsureColumnAsync(connection, "ClipPath", "TEXT NULL");
     }
 
     public async Task<MotionEventRecord> SaveAsync(
@@ -54,6 +58,10 @@ public sealed class MotionEventStore
         MotionDetectionResult result)
     {
         ArgumentNullException.ThrowIfNull(result.SnapshotJpeg);
+        if (result.EventKey is null)
+        {
+            throw new ArgumentException("A motion event key is required.", nameof(result));
+        }
 
         await _writeLock.WaitAsync();
         try
@@ -78,12 +86,14 @@ public sealed class MotionEventStore
             command.CommandText =
                 """
                 INSERT INTO MotionEvents (
+                    EventKey,
                     CameraName,
                     CameraPath,
                     OccurredAtUtc,
                     ChangedAreaRatio,
                     SnapshotPath)
                 VALUES (
+                    $eventKey,
                     $cameraName,
                     $cameraPath,
                     $occurredAtUtc,
@@ -91,6 +101,7 @@ public sealed class MotionEventStore
                     $snapshotPath);
                 SELECT last_insert_rowid();
                 """;
+            command.Parameters.AddWithValue("$eventKey", result.EventKey.Value.ToString("D"));
             command.Parameters.AddWithValue("$cameraName", cameraName);
             command.Parameters.AddWithValue("$cameraPath", cameraPath);
             command.Parameters.AddWithValue(
@@ -102,11 +113,13 @@ public sealed class MotionEventStore
             var id = (long)(await command.ExecuteScalarAsync() ?? 0L);
             return new MotionEventRecord(
                 id,
+                result.EventKey.Value,
                 cameraName,
                 cameraPath,
                 result.Timestamp,
                 result.ChangedAreaRatio,
-                snapshotPath);
+                snapshotPath,
+                null);
         }
         finally
         {
@@ -123,11 +136,13 @@ public sealed class MotionEventStore
             """
             SELECT
                 Id,
+                EventKey,
                 CameraName,
                 CameraPath,
                 OccurredAtUtc,
                 ChangedAreaRatio,
-                SnapshotPath
+                SnapshotPath,
+                ClipPath
             FROM MotionEvents
             ORDER BY OccurredAtUtc DESC
             LIMIT $limit;
@@ -141,14 +156,65 @@ public sealed class MotionEventStore
             records.Add(
                 new MotionEventRecord(
                     reader.GetInt64(0),
-                    reader.GetString(1),
+                    Guid.TryParse(reader.GetString(1), out var eventKey)
+                        ? eventKey
+                        : Guid.Empty,
                     reader.GetString(2),
-                    DateTimeOffset.Parse(reader.GetString(3)),
-                    reader.GetDouble(4),
-                    reader.GetString(5)));
+                    reader.GetString(3),
+                    DateTimeOffset.Parse(reader.GetString(4)),
+                    reader.GetDouble(5),
+                    reader.GetString(6),
+                    reader.IsDBNull(7) ? null : reader.GetString(7)));
         }
 
         return records;
+    }
+
+    public async Task UpdateClipPathAsync(Guid eventKey, string clipPath)
+    {
+        await _writeLock.WaitAsync();
+        try
+        {
+            await using var connection = CreateConnection();
+            await connection.OpenAsync();
+            var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE MotionEvents
+                SET ClipPath = $clipPath
+                WHERE EventKey = $eventKey;
+                """;
+            command.Parameters.AddWithValue("$clipPath", clipPath);
+            command.Parameters.AddWithValue("$eventKey", eventKey.ToString("D"));
+            await command.ExecuteNonQueryAsync();
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private static async Task EnsureColumnAsync(
+        SqliteConnection connection,
+        string columnName,
+        string columnDefinition)
+    {
+        var inspectCommand = connection.CreateCommand();
+        inspectCommand.CommandText = "PRAGMA table_info(MotionEvents);";
+        await using var reader = await inspectCommand.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        await reader.DisposeAsync();
+        var alterCommand = connection.CreateCommand();
+        alterCommand.CommandText =
+            $"ALTER TABLE MotionEvents ADD COLUMN {columnName} {columnDefinition};";
+        await alterCommand.ExecuteNonQueryAsync();
     }
 
     private SqliteConnection CreateConnection()

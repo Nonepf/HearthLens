@@ -35,6 +35,7 @@ public partial class MainWindow : Window
         _mediaPlayer.Stopped += (_, _) => SetStatus("已断开", "#66717D", true);
         _mediaPlayer.EncounteredError += (_, _) => SetStatus("连接失败，请检查密码或码流地址", "#F05252", true);
         _motionDetection.ResultAvailable += MotionDetection_ResultAvailable;
+        _motionDetection.ClipCompleted += MotionDetection_ClipCompleted;
         _motionDetection.StatusChanged += MotionDetection_StatusChanged;
         MotionEventsList.ItemsSource = _motionEvents;
         VideoView.MediaPlayer = _mediaPlayer;
@@ -181,7 +182,9 @@ public partial class MainWindow : Window
         var streamUri = BuildStreamUri(_activeAnalysisCameraPath);
         var options = new MotionDetectionOptions(
             MinimumAreaRatio: MinimumAreaSlider.Value / 100d,
-            AnalysisFramesPerSecond: (int)AnalysisFpsSlider.Value);
+            AnalysisFramesPerSecond: (int)AnalysisFpsSlider.Value,
+            ClipDirectory: _motionEventStore.EventsDirectory,
+            CameraName: _activeAnalysisCameraName);
 
         await _motionDetection.StartAsync(streamUri, options);
     }
@@ -228,6 +231,30 @@ public partial class MainWindow : Window
         EventCountText.Text = $"{_motionEvents.Count} 条";
     }
 
+    private async void MotionDetection_ClipCompleted(object? sender, MotionClipCompleted clip)
+    {
+        try
+        {
+            await _motionEventStore.UpdateClipPathAsync(clip.EventKey, clip.ClipPath);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                var existing = _motionEvents.FirstOrDefault(
+                    motionEvent => motionEvent.EventKey == clip.EventKey);
+                if (existing is null)
+                {
+                    return;
+                }
+
+                var index = _motionEvents.IndexOf(existing);
+                _motionEvents[index] = existing with { ClipPath = clip.ClipPath };
+            });
+        }
+        catch
+        {
+            SetMotionStatus("运动已记录，但视频关联失败", "#F5A623");
+        }
+    }
+
     private void MotionEventsList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         if (MotionEventsList.SelectedItem is not MotionEventRecord motionEvent)
@@ -235,7 +262,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        OpenWithSystemShell(motionEvent.SnapshotPath);
+        OpenWithSystemShell(
+            !string.IsNullOrWhiteSpace(motionEvent.ClipPath)
+                ? motionEvent.ClipPath
+                : motionEvent.SnapshotPath);
     }
 
     private void OpenEventsDirectoryButton_Click(object sender, RoutedEventArgs e)

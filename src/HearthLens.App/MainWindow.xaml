@@ -206,7 +206,15 @@
                                                    Stretch="UniformToFill"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding CameraName}" FontWeight="SemiBold"/>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding CameraName}" FontWeight="SemiBold"/>
+                                                <Border Margin="7,0,0,0" Padding="5,1"
+                                                        Background="#343E49" CornerRadius="3">
+                                                    <TextBlock Text="{Binding MediaTypeText}"
+                                                               FontSize="10"
+                                                               Foreground="#B8C2CC"/>
+                                                </Border>
+                                            </StackPanel>
                                             <TextBlock Margin="0,4,0,0"
                                                        Text="{Binding LocalTimeText}"
                                                        Foreground="#94A0AD"/>

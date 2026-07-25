@@ -5,4 +5,7 @@ public sealed record MotionDetectionOptions(
     int ConsecutiveFrames = 3,
     int AnalysisFramesPerSecond = 5,
     int AnalysisWidth = 640,
-    int WarmupFrames = 15);
+    int WarmupFrames = 15,
+    string? ClipDirectory = null,
+    string CameraName = "Camera",
+    int ClipDurationSeconds = 8);
