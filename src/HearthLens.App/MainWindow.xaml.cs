@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using HearthLens.App.Analytics;
 using LibVLCSharp.Shared;
 using VlcMediaPlayer = LibVLCSharp.Shared.MediaPlayer;
 
@@ -11,6 +12,7 @@ public partial class MainWindow : Window
 {
     private readonly LibVLC _libVlc;
     private readonly VlcMediaPlayer _mediaPlayer;
+    private readonly MotionDetectionService _motionDetection = new();
     private bool _isClosing;
 
     public MainWindow()
@@ -24,6 +26,8 @@ public partial class MainWindow : Window
         _mediaPlayer.Buffering += (_, e) => SetStatus($"缓冲中 {e.Cache:0}%", "#F5A623", true);
         _mediaPlayer.Stopped += (_, _) => SetStatus("已断开", "#66717D", true);
         _mediaPlayer.EncounteredError += (_, _) => SetStatus("连接失败，请检查密码或码流地址", "#F05252", true);
+        _motionDetection.ResultAvailable += MotionDetection_ResultAvailable;
+        _motionDetection.StatusChanged += MotionDetection_StatusChanged;
         VideoView.MediaPlayer = _mediaPlayer;
     }
 
@@ -54,6 +58,11 @@ public partial class MainWindow : Window
             media.AddOption(":clock-jitter=0");
             SetStatus("正在连接…", "#2878FF", true);
             _mediaPlayer.Play(media);
+
+            if (MotionDetectionCheckBox.IsChecked == true)
+            {
+                _ = RestartMotionDetectionAsync();
+            }
         }
         catch (Exception exception)
         {
@@ -61,7 +70,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DisconnectButton_Click(object sender, RoutedEventArgs e) => _mediaPlayer.Stop();
+    private async void DisconnectButton_Click(object sender, RoutedEventArgs e)
+    {
+        await _motionDetection.StopAsync();
+        _mediaPlayer.Stop();
+        SetMotionStatus("检测未启用", "#66717D");
+    }
 
     private void StreamComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -73,6 +87,100 @@ public partial class MainWindow : Window
 
     private string SelectedStreamPath() =>
         (StreamComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "/live/ch01_0";
+
+    private Uri BuildStreamUri(string path)
+    {
+        var hostParts = HostTextBox.Text.Split(':', 2);
+        return new UriBuilder("rtsp", hostParts[0])
+        {
+            Port = hostParts.Length == 2 && int.TryParse(hostParts[1], out var port) ? port : 554,
+            Path = path,
+            UserName = UserNameTextBox.Text,
+            Password = PasswordInput.Password
+        }.Uri;
+    }
+
+    private async void MotionDetectionCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded)
+        {
+            return;
+        }
+
+        if (MotionDetectionCheckBox.IsChecked == true)
+        {
+            if (!_mediaPlayer.IsPlaying)
+            {
+                MotionDetectionCheckBox.IsChecked = false;
+                SetMotionStatus("请先连接摄像头", "#F5A623");
+                return;
+            }
+
+            await RestartMotionDetectionAsync();
+        }
+        else
+        {
+            await _motionDetection.StopAsync();
+            SetMotionStatus("检测未启用", "#66717D");
+        }
+    }
+
+    private async void MotionSetting_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded)
+        {
+            return;
+        }
+
+        MinimumAreaText.Text = $"{MinimumAreaSlider.Value:0.0}%";
+        AnalysisFpsText.Text = $"{AnalysisFpsSlider.Value:0} FPS";
+
+        if (MotionDetectionCheckBox.IsChecked == true && _mediaPlayer.IsPlaying)
+        {
+            await RestartMotionDetectionAsync();
+        }
+    }
+
+    private async Task RestartMotionDetectionAsync()
+    {
+        await _motionDetection.StopAsync();
+
+        // Analyze the camera currently selected for live viewing.
+        var streamUri = BuildStreamUri(SelectedStreamPath());
+        var options = new MotionDetectionOptions(
+            MinimumAreaRatio: MinimumAreaSlider.Value / 100d,
+            AnalysisFramesPerSecond: (int)AnalysisFpsSlider.Value);
+
+        await _motionDetection.StartAsync(streamUri, options);
+    }
+
+    private void MotionDetection_ResultAvailable(object? sender, MotionDetectionResult result)
+    {
+        SetMotionStatus(
+            result.IsMotionDetected
+                ? $"检测到运动 · {result.ChangedAreaRatio:P1}"
+                : "画面稳定",
+            result.IsMotionDetected ? "#F05252" : "#38C172");
+    }
+
+    private void MotionDetection_StatusChanged(object? sender, string status)
+    {
+        SetMotionStatus(status, "#F5A623");
+    }
+
+    private void SetMotionStatus(string text, string color)
+    {
+        if (_isClosing)
+        {
+            return;
+        }
+
+        Dispatcher.InvokeAsync(() =>
+        {
+            MotionStatusText.Text = text;
+            MotionDot.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+        });
+    }
 
     private void SetStatus(string text, string color, bool showEmptyState)
     {
@@ -89,9 +197,10 @@ public partial class MainWindow : Window
         });
     }
 
-    private void Window_Closing(object? sender, CancelEventArgs e)
+    private async void Window_Closing(object? sender, CancelEventArgs e)
     {
         _isClosing = true;
+        await _motionDetection.DisposeAsync();
         VideoView.MediaPlayer = null;
         _mediaPlayer.Stop();
         _mediaPlayer.Dispose();

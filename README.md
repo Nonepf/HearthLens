@@ -12,7 +12,7 @@ service and keeps camera credentials in process memory only.
 - Native Windows desktop UI built with WPF and .NET
 - RTSP over TCP playback powered by LibVLCSharp
 - Digest authentication
-- Main/sub-stream switching
+- Switching between multiple cameras exposed by one RTSP device
 - Playback, buffering, error, and disconnect status
 - No credentials stored in source code or committed configuration
 

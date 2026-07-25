@@ -41,6 +41,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -75,12 +76,12 @@
                 <PasswordBox x:Name="PasswordInput"/>
             </StackPanel>
             <StackPanel Grid.Column="3">
-                <TextBlock Text="码流"/>
+                <TextBlock Text="摄像头"/>
                 <ComboBox x:Name="StreamComboBox" Height="36" Margin="0,5,12,0"
                           Padding="8,5" SelectedIndex="0"
                           SelectionChanged="StreamComboBox_SelectionChanged">
-                    <ComboBoxItem Tag="/live/ch01_0">码流 1 · ch01_0</ComboBoxItem>
-                    <ComboBoxItem Tag="/live/ch00_0">码流 2 · ch00_0</ComboBoxItem>
+                    <ComboBoxItem Tag="/live/ch01_0">摄像头 1 · ch01_0</ComboBoxItem>
+                    <ComboBoxItem Tag="/live/ch00_0">摄像头 2 · ch00_0</ComboBoxItem>
                 </ComboBox>
             </StackPanel>
             <Button Grid.Column="4" Margin="0,27,10,0" Content="连接" Click="ConnectButton_Click"/>
@@ -88,7 +89,61 @@
                     Background="#3A424C" Click="DisconnectButton_Click"/>
         </Grid>
 
-        <Border Grid.Row="2" Background="Black" CornerRadius="8" ClipToBounds="True">
+        <Border Grid.Row="2" Margin="0,0,0,14" Padding="14,10"
+                Background="#181D23" CornerRadius="8">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="28"/>
+                    <ColumnDefinition Width="220"/>
+                    <ColumnDefinition Width="28"/>
+                    <ColumnDefinition Width="220"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <CheckBox x:Name="MotionDetectionCheckBox"
+                          VerticalAlignment="Center"
+                          Foreground="White"
+                          Content="启用运动检测"
+                          Checked="MotionDetectionCheckBox_Changed"
+                          Unchecked="MotionDetectionCheckBox_Changed"/>
+
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="最小运动区域"/>
+                    <Slider x:Name="MinimumAreaSlider"
+                            Margin="0,4,0,0"
+                            Minimum="0.5" Maximum="10" Value="1.5"
+                            TickFrequency="0.5"
+                            ValueChanged="MotionSetting_Changed"/>
+                </StackPanel>
+                <TextBlock Grid.Column="3" x:Name="MinimumAreaText"
+                           Margin="8,19,0,0" Text="1.5%" Foreground="#94A0AD"/>
+
+                <StackPanel Grid.Column="4">
+                    <TextBlock Text="分析帧率"/>
+                    <Slider x:Name="AnalysisFpsSlider"
+                            Margin="0,4,0,0"
+                            Minimum="1" Maximum="10" Value="5"
+                            TickFrequency="1" IsSnapToTickEnabled="True"
+                            ValueChanged="MotionSetting_Changed"/>
+                </StackPanel>
+                <TextBlock Grid.Column="5" Margin="8,19,0,0"
+                           x:Name="AnalysisFpsText" Text="5 FPS" Foreground="#94A0AD"/>
+
+                <Border Grid.Column="6" Padding="12,6" CornerRadius="14" Background="#252C34">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse x:Name="MotionDot" Width="9" Height="9"
+                                 Fill="#66717D" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="MotionStatusText"
+                                   VerticalAlignment="Center"
+                                   Text="检测未启用"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="3" Background="Black" CornerRadius="8" ClipToBounds="True">
             <Grid>
                 <vlc:VideoView x:Name="VideoView"/>
                 <Border x:Name="EmptyState" Background="#C9101317">
@@ -101,7 +156,7 @@
             </Grid>
         </Border>
 
-        <DockPanel Grid.Row="3" Margin="0,14,0,0">
+        <DockPanel Grid.Row="4" Margin="0,14,0,0">
             <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="#66717D" Margin="0,0,9,0"/>
             <TextBlock x:Name="StatusText" Text="未连接" Foreground="#AEB7C1"/>
             <TextBlock DockPanel.Dock="Right" Text="RTSP over TCP · 本地网络" Foreground="#66717D"/>
